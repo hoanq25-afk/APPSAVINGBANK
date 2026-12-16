@@ -1,16 +1,21 @@
+import os
 import streamlit as st
 import pandas as pd
 from datetime import date, timedelta
 from dateutil.relativedelta import relativedelta
+from google import genai
+from google.genai import types
 
 # ==========================================
-# CẤU HÌNH TRANG
+# CẤU HÌNH TRANG & GEMINI
 # ==========================================
 st.set_page_config(
     page_title="CPA Bank Savings Calculator",
     page_icon="🏦",
     layout="wide"
 )
+
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 # ==========================================
 # HÀM HỖ TRỢ ĐỌC SỐ TIỀN BẰNG CHỮ (CHUẨN KẾ TOÁN VN)
@@ -205,6 +210,31 @@ def tinh_lai_co_ky_han(
 
 
 # ==========================================
+# HÀM GỌI GEMINI API
+# ==========================================
+def goi_gemini_chatbot(api_key: str, system_prompt: str, messages: list) -> str:
+    client = genai.Client(api_key=api_key)
+
+    contents = [
+        types.Content(
+            role="user" if msg["role"] == "user" else "model",
+            parts=[types.Part.from_text(text=msg["content"])],
+        )
+        for msg in messages
+    ]
+
+    response = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=0.4,
+        ),
+    )
+    return response.text
+
+
+# ==========================================
 # GIAO DIỆN NGƯỜI DÙNG
 # ==========================================
 st.title("🏦 Ứng dụng Tính Lãi Tiết Kiệm & Tư Vấn Tài Chính (Chuẩn CPA)")
@@ -289,14 +319,42 @@ with st.sidebar:
         min_value=ngay_gui + timedelta(days=1),
     )
 
+    st.divider()
+    st.header("3. Cấu hình Trợ lý AI (Gemini)")
+    default_api_key = os.getenv("GEMINI_API_KEY", "")
+    gemini_api_key = st.text_input(
+        "Gemini API Key:",
+        value=default_api_key,
+        type="password",
+        placeholder="Nhập AIza... của bạn",
+        help=f"Sử dụng model {GEMINI_MODEL}. Bạn có thể lấy key tại Google AI Studio.",
+    )
+    if st.button("🗑️ Xóa lịch sử chat", use_container_width=True):
+        st.session_state.chat_messages = []
+        st.rerun()
+
 # ==========================================
-# XỬ LÝ TÍNH TOÁN CHÍNH
+# XỬ LÝ TÍNH TOÁN CHÍNH & TẠO NGỮ CẢNH CHO AI
 # ==========================================
 so_ngay_thuc_gui = (ngay_rut - ngay_gui).days
+ai_context_lines = [
+    f"- Loại hình tiền gửi: {loai_gui}",
+    f"- Số tiền gốc: {format_vnd(so_tien_gui)} ({chuoi_bang_chu_tu_dong})",
+    f"- Ngày gửi: {ngay_gui.strftime('%d/%m/%Y')}",
+    f"- Ngày dự kiến rút: {ngay_rut.strftime('%d/%m/%Y')} ({so_ngay_thuc_gui} ngày thực gửi)",
+    f"- Lãi suất không kỳ hạn: {lai_suat_kkh:.2f}%/năm",
+]
 
 if loai_gui == "Tiết kiệm Không kỳ hạn":
     tien_lai_nhan = tinh_lai_don(so_tien_gui, lai_suat_kkh, so_ngay_thuc_gui)
     tong_tien_nhan = so_tien_gui + tien_lai_nhan
+
+    ai_context_lines.extend(
+        [
+            f"- Tiền lãi thực nhận: {format_vnd(tien_lai_nhan)}",
+            f"- Tổng tiền nhận về: {format_vnd(tong_tien_nhan)}",
+        ]
+    )
 
     st.subheader("📊 Kết quả Tiết kiệm Không kỳ hạn")
     c1, c2, c3, c4 = st.columns(4)
@@ -325,6 +383,17 @@ else:
     )
 
     ngay_dao_han_dau = ket_qua["ngay_dao_han_dau"]
+
+    ai_context_lines.extend(
+        [
+            f"- Kỳ hạn: {ky_han_thang} tháng (Đáo hạn kỳ 1: {ngay_dao_han_dau.strftime('%d/%m/%Y')})",
+            f"- Phương thức tính lãi: {phuong_thuc_lai}",
+            f"- Lãi suất có kỳ hạn: {lai_suat_ky_han:.2f}%/năm",
+            f"- Trạng thái rút: {ket_qua['trang_thai']}",
+            f"- Tổng tiền lãi nhận: {format_vnd(ket_qua['tong_lai'])}",
+            f"- Tổng gốc + lãi nhận về: {format_vnd(ket_qua['tong_nhan'])}",
+        ]
+    )
 
     # --- HIỂN THỊ TỔNG QUAN ---
     st.subheader("📊 Bảng Tổng Hợp Kết Quả Tiền Gửi")
@@ -454,6 +523,18 @@ else:
         pa_toi_uu = max(ket_qua_pa, key=ket_qua_pa.get)
         chenh_lech_so_voi_tat_toan = ket_qua_pa[pa_toi_uu] - lai_rong_pa1
 
+        ai_context_lines.extend(
+            [
+                f"- Số ngày còn lại đến đáo hạn: {so_ngay_con_lai} ngày",
+                f"- Số tiền cần dùng gấp: {format_vnd(so_tien_can_dung)}",
+                f"- Lãi suất vay thế chấp sổ: {lai_suat_vay:.2f}%/năm",
+                f"- PA1 (Tất toán toàn bộ): lãi ròng {format_vnd(lai_rong_pa1)}",
+                f"- PA2 (Rút 1 phần TT04): lãi ròng {format_vnd(lai_rong_pa2)}",
+                f"- PA3 (Vay thế chấp sổ): lãi ròng {format_vnd(lai_rong_pa3)} (chi phí lãi vay {format_vnd(chi_phi_lai_vay)})",
+                f"- Phương án CPA tối ưu: {pa_toi_uu}",
+            ]
+        )
+
         if pa_toi_uu == "Vay thế chấp sổ tiết kiệm đến ngày đáo hạn":
             st.success(
                 f"🏆 **Khuyến nghị CPA:** Nên chọn **{pa_toi_uu}**. "
@@ -467,3 +548,48 @@ else:
                 f"Do thời gian còn lại đến ngày đáo hạn khá dài ({so_ngay_con_lai} ngày), chi phí lãi vay thế chấp "
                 f"({format_vnd(chi_phi_lai_vay)}) cao hơn phần lãi tiết kiệm bảo toàn được."
             )
+
+# ==========================================
+# CHATBOT TƯ VẤN TÀI CHÍNH GEMINI
+# ==========================================
+st.divider()
+st.subheader(f"🤖 Trợ lý AI Tư vấn Tài chính CPA (`{GEMINI_MODEL}`)")
+st.caption("Đặt câu hỏi về sổ tiết kiệm hiện tại, chiến lược chia nhỏ sổ, lãi kép, hoặc quy định NHNN.")
+
+if "chat_messages" not in st.session_state:
+    st.session_state.chat_messages = []
+
+system_prompt = (
+    "Bạn là một chuyên gia tư vấn tài chính cá nhân và kế toán công chứng (CPA) tại Việt Nam. "
+    "Hãy trả lời ngắn gọn, chính xác, dễ hiểu bằng tiếng Việt, bám sát Thông tư 14/2017/TT-NHNN "
+    "và Thông tư 04/2022/TT-NHNN.\n\n"
+    "Dưới đây là dữ liệu sổ tiết kiệm khách hàng đang tính trên màn hình:\n"
+    + "\n".join(ai_context_lines)
+)
+
+# Hiển thị lịch sử hội thoại
+for message in st.session_state.chat_messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+# Ô nhập câu hỏi
+if prompt := st.chat_input("Nhập câu hỏi của bạn (VD: Có nên chia nhỏ sổ tiết kiệm này không?)"):
+    if not gemini_api_key.strip():
+        st.warning("⚠️ Vui lòng nhập **Gemini API Key** ở thanh bên trái (Sidebar) để sử dụng Chatbot.")
+    else:
+        st.session_state.chat_messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+
+        with st.chat_message("assistant"):
+            with st.spinner("Đang phân tích..."):
+                try:
+                    reply = goi_gemini_chatbot(
+                        api_key=gemini_api_key.strip(),
+                        system_prompt=system_prompt,
+                        messages=st.session_state.chat_messages,
+                    )
+                    st.markdown(reply)
+                    st.session_state.chat_messages.append({"role": "assistant", "content": reply})
+                except Exception as e:
+                    st.error(f"Lỗi khi gọi Gemini API: {e}")
