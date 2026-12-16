@@ -17,6 +17,26 @@ st.set_page_config(
 
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
+
+def get_secret(name: str) -> str:
+    """Lấy giá trị từ Streamlit Secrets hoặc biến môi trường."""
+    try:
+        return st.secrets[name]
+    except Exception:
+        return os.getenv(name, "")
+
+
+def get_api_key() -> str:
+    return get_secret("GOOGLE_API_KEY") or get_secret("GEMINI_API_KEY")
+
+
+def get_ai_client():
+    api_key = get_api_key().strip()
+    if not api_key:
+        return None
+    return genai.Client(api_key=api_key)
+
+
 # ==========================================
 # HÀM HỖ TRỢ ĐỌC SỐ TIỀN BẰNG CHỮ (CHUẨN KẾ TOÁN VN)
 # ==========================================
@@ -212,9 +232,7 @@ def tinh_lai_co_ky_han(
 # ==========================================
 # HÀM GỌI GEMINI API
 # ==========================================
-def goi_gemini_chatbot(api_key: str, system_prompt: str, messages: list) -> str:
-    client = genai.Client(api_key=api_key)
-
+def goi_gemini_chatbot(client: genai.Client, system_prompt: str, messages: list) -> str:
     contents = [
         types.Content(
             role="user" if msg["role"] == "user" else "model",
@@ -320,15 +338,12 @@ with st.sidebar:
     )
 
     st.divider()
-    st.header("3. Cấu hình Trợ lý AI (Gemini)")
-    default_api_key = os.getenv("GEMINI_API_KEY", "")
-    gemini_api_key = st.text_input(
-        "Gemini API Key:",
-        value=default_api_key,
-        type="password",
-        placeholder="Nhập AIza... của bạn",
-        help=f"Sử dụng model {GEMINI_MODEL}. Bạn có thể lấy key tại Google AI Studio.",
-    )
+    st.header("3. Trợ lý AI (Gemini)")
+    if get_api_key():
+        st.success(f"✅ Đã kết nối `{GEMINI_MODEL}`")
+    else:
+        st.warning("⚠️ Chưa cấu hình `GOOGLE_API_KEY` trong Secrets/Environment.")
+
     if st.button("🗑️ Xóa lịch sử chat", use_container_width=True):
         st.session_state.chat_messages = []
         st.rerun()
@@ -574,8 +589,9 @@ for message in st.session_state.chat_messages:
 
 # Ô nhập câu hỏi
 if prompt := st.chat_input("Nhập câu hỏi của bạn (VD: Có nên chia nhỏ sổ tiết kiệm này không?)"):
-    if not gemini_api_key.strip():
-        st.warning("⚠️ Vui lòng nhập **Gemini API Key** ở thanh bên trái (Sidebar) để sử dụng Chatbot.")
+    client = get_ai_client()
+    if client is None:
+        st.error("⚠️ Chưa tìm thấy `GOOGLE_API_KEY`. Hãy thêm vào `.streamlit/secrets.toml` hoặc biến môi trường.")
     else:
         st.session_state.chat_messages.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
@@ -585,7 +601,7 @@ if prompt := st.chat_input("Nhập câu hỏi của bạn (VD: Có nên chia nh�
             with st.spinner("Đang phân tích..."):
                 try:
                     reply = goi_gemini_chatbot(
-                        api_key=gemini_api_key.strip(),
+                        client=client,
                         system_prompt=system_prompt,
                         messages=st.session_state.chat_messages,
                     )
